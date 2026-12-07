@@ -60,10 +60,9 @@ class TrayOverflowApplet extends Applet.IconApplet {
         if (this._appletAdded) return;
         this._appletAdded = true;
         try {
-            this._attachXapp();
-            for (const box of [this.panel._rightBox, this.mc]) {
-                if (box) this._signals.push([box, box.connect("actor-added", () => this._scheduleRefresh())]);
-            }
+            // xapp-status may load after us: _refresh attaches to it once it shows up here
+            const box = this.panel._rightBox;
+            this._signals.push([box, box.connect("actor-added", () => this._scheduleRefresh())]);
             this._refresh();
         } catch (e) {
             global.logError("tray-overflow: " + e);
@@ -101,12 +100,16 @@ class TrayOverflowApplet extends Applet.IconApplet {
         this.settings.finalize();
     }
 
+    // Idempotent: (re)attach to the current xapp-status instance, if any.
     _attachXapp() {
         const instances = AppletManager.getRunningInstancesForUuid(XAPP_UUID);
-        this.xapp = instances && instances.length ? instances[0] : null;
-        this.mc = this.xapp ? this.xapp.manager_container : null;
-        if (!this.mc) return;
-        const mc = this.mc;
+        const xapp = instances && instances.length ? instances[0] : null;
+        if (xapp === this.xapp) return;
+        this._detachXapp();
+        if (!xapp || !xapp.manager_container) return;
+        this.xapp = xapp;
+        const mc = this.mc = xapp.manager_container;
+        this._mcSignal = mc.connect("actor-added", () => this._scheduleRefresh());
         const proto = Object.getPrototypeOf(mc);
         mc.set_child_at_index = function (a, i) {
             if (a.get_parent() === mc) proto.set_child_at_index.call(mc, a, i);
@@ -119,6 +122,7 @@ class TrayOverflowApplet extends Applet.IconApplet {
 
     _detachXapp() {
         if (this.mc) {
+            this.mc.disconnect(this._mcSignal);
             delete this.mc.set_child_at_index;
             delete this.mc.remove_child;
         }
@@ -262,6 +266,7 @@ class TrayOverflowApplet extends Applet.IconApplet {
 
     _refresh() {
         try {
+            this._attachXapp();
             const hidden = new Set(this.hiddenItems || []);
             const appletItems = this._collectAppletItems();
             const iconItems = this._collectIconItems();
